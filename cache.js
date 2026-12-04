@@ -12,6 +12,9 @@ const TTL = {
   reciters: 24 * 3600 * 1000,
   verses: 24 * 3600 * 1000,
   audio: 24 * 3600 * 1000,
+  lokasi: 24 * 3600 * 1000,
+  jadwalShalat: 24 * 3600 * 1000,
+  juz: 24 * 3600 * 1000,
 };
 
 const CACHE_DIR = path.join(__dirname, "cache");

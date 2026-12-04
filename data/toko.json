@@ -1,0 +1,63 @@
+{
+  "kategori": [
+    { "slug": "mushaf", "nama": "Mushaf & Kitab" },
+    { "slug": "mukena", "nama": "Mukena & Pakaian Ibadah" },
+    { "slug": "aksesoris", "nama": "Aksesori & Perlengkapan" }
+  ],
+  "produk": [
+    {
+      "id": "mushaf-1",
+      "kategori": "mushaf",
+      "nama": "Mushaf Al-Qur'an 30 Juz - Standar Kemenag",
+      "harga": 185000,
+      "gambar": "https://picsum.photos/seed/mushaf-1/400/300",
+      "deskripsi": "Mushaf Al-Qur'an lengkap dengan terjemahan resmi Kemenag, jilid keras.",
+      "link": "https://example.com/mushaf/kemenag-30juz"
+    },
+    {
+      "id": "mushaf-2",
+      "kategori": "mushaf",
+      "nama": "Kitab Iqra Juz 1-6",
+      "harga": 25000,
+      "gambar": "https://picsum.photos/seed/mushaf-2/400/300",
+      "deskripsi": "Set buku belajar iqra untuk anak, cetakan tebal.",
+      "link": "https://example.com/mushaf/iqra-set"
+    },
+    {
+      "id": "mukena-1",
+      "kategori": "mukena",
+      "nama": "Mukena Rajut Premium",
+      "harga": 150000,
+      "gambar": "https://picsum.photos/seed/mukena-1/400/300",
+      "deskripsi": "Mukena rajut lembut dengan benang premium, tersedia warna solid.",
+      "link": "https://example.com/mukena/rajut-premium"
+    },
+    {
+      "id": "mukena-2",
+      "kategori": "mukena",
+      "nama": "Peci Koko Pria - Katun",
+      "harga": 45000,
+      "gambar": "https://picsum.photos/seed/mukena-2/400/300",
+      "deskripsi": "Peci dan koko pria bahan katun, nyaman untuk ibadah.",
+      "link": "https://example.com/mukena/peci-koko"
+    },
+    {
+      "id": "aksesori-1",
+      "kategori": "aksesoris",
+      "nama": "Tasbih Digital 99 - Bluetooth",
+      "harga": 120000,
+      "gambar": "https://picsum.photos/seed/aksesori-1/400/300",
+      "deskripsi": "Tasbih digital 99 dengan fitur pengingat azan dan Bluetooth.",
+      "link": "https://example.com/aksesori/tasbih-digital-bt"
+    },
+    {
+      "id": "aksesori-2",
+      "kategori": "aksesoris",
+      "nama": "Alas Shalat Lipat Premium",
+      "harga": 95000,
+      "gambar": "https://picsum.photos/seed/aksesori-2/400/300",
+      "deskripsi": "Alas shalat lipatan 3, motif eksklusif, mudah dibawa.",
+      "link": "https://example.com/aksesori/alas-shalat-premium"
+    }
+  ]
+}

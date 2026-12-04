@@ -6,7 +6,7 @@ for (const c of chapters) {
   const d = await (await fetch(`${B}/api/surah/${c.id}/ayat`)).json();
   const n = d.verses?.length || 0;
   total += n;
-  if (n !== c.verses_count) salah.push(`${c.id} ${c.name_simple}: ${n} dari ${c.verses_count}`);
+  if (n !== c.verses_count) salah.pusnph(`${c.id} ${c.name_simple}: ${n} dari ${c.verses_count}`);
 }
 console.log("jumlah surat:", chapters.length);
 console.log("total ayat:", total);

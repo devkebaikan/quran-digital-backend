@@ -2,12 +2,43 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const compression = require("compression");
+const path = require("path");
 const cache = require("./cache");
+const geocoding = require("./geocoding");
+const jadwal = require("./jadwal");
+const toko = require("./toko");
+const juzData = require("./data/juz.json");
 
 const app = express();
 app.use(compression());
-app.use(cors({ origin: "http://localhost:5173" }));
+app.use(cors({ origin: process.env.FRONTEND_ORIGIN || "http://localhost:5173" }));
 app.use(express.json());
+
+// ============================ RATE LIMIT ============================
+// Rate limit ringan: 60 request/menit per IP untuk /api/lokasi/*
+const rateLimitStore = {}; // ip -> { count, windowStart }
+
+function rateLimitMiddleware(req, res, next) {
+  const ip = req.ip || req.connection.remoteAddress || "unknown";
+  const now = Date.now();
+  const WINDOW_MS = 60 * 1000; // 60 detik
+  const MAX_REQUESTS = 60;
+
+  // Bersihkan entri yang sudah kedaluwarsa
+  if (!rateLimitStore[ip] || now - rateLimitStore[ip].windowStart > WINDOW_MS) {
+    rateLimitStore[ip] = { count: 0, windowStart: now };
+  }
+
+  rateLimitStore[ip].count++;
+
+  if (rateLimitStore[ip].count > MAX_REQUESTS) {
+    return res.status(429).json({
+      error: "Terlalu banyak request. Silakan coba lagi nanti.",
+    });
+  }
+
+  next();
+}
 
 const ENV = process.env.QF_ENV || "prelive";
 const AUTH_BASE = {
@@ -146,7 +177,23 @@ function sendJson(res, body, { etag, notModified, status = 200, warn = false } =
 }
 
 function logRequest(label, source, ms) {
-  console.log(`${label} ${source} ${ms}ms`);
+  // Level dari .env: LOG_LEVEL = silent | warn | debug (default warn)
+  // - silent: tidak ada log request
+  // - warn: hanya request lambat (> 1000ms), stale, atau error
+  // - debug: semua request (seperti sebelumnya)
+  const level = process.env.LOG_LEVEL || "warn";
+  if (level === "silent") return;
+  if (level === "debug") {
+    console.log(`${label} ${source} ${ms}ms`);
+    return;
+  }
+  // level warn
+  const isError = source === "error";
+  const isStale = source === "stale";
+  const isSlow = ms > 1000;
+  if (isError || isStale || isSlow) {
+    console.log(`${label} ${source} ${ms}ms`);
+  }
 }
 
 // ============================ ENDPOINTS ============================
@@ -197,6 +244,17 @@ app.get("/api/surah/:id", (req, res) =>
 );
 
 // ayat per surat (teks Arab + terjemahan Indonesia + kata per ayat)
+
+// Muat data IndoPak (font Nastaleeq/KFGQPCNastaleeq) dari frontend docs.
+let indoPakData = {};
+try {
+  const pathIndoPak = path.resolve(__dirname, "../quran_frontend/docs/data/indopak.json");
+  indoPakData = require(pathIndoPak);
+  console.log("[IndoPak] Data dimuat dari:", pathIndoPak, "| entri:", Object.keys(indoPakData).length);
+} catch (e) {
+  console.warn("[IndoPak] Gagal memuat indopak.json, semua ayat akan fallback ke Utsmani:", e.message);
+}
+
 app.get("/api/surah/:id/ayat", async (req, res) => {
   const t0 = Date.now();
   const id = req.params.id;
@@ -220,6 +278,8 @@ app.get("/api/surah/:id/ayat", async (req, res) => {
                 type: w.char_type_name ?? "word",
               }));
             }
+            // Tambahkan teks IndoPak/Nastaleeq berdasarkan verse_key (fallback "" bila tidak ada)
+            v.text_indopak = (v.verse_key && indoPakData[v.verse_key] && indoPakData[v.verse_key].text) || "";
           }
         }
         return data;
@@ -299,6 +359,275 @@ app.get("/api/audio/chapter/:reciterId/:chapterId", async (req, res) => {
   } catch (err) {
     console.error(`GET /api/audio/chapter/${reciterId}/${chapterId} gagal:`, err.message);
     res.status(500).json({ error: "Gagal ambil audio surat" });
+  }
+});
+
+// ============================ LOKASI ============================
+// Rate limit untuk semua endpoint /api/lokasi/*
+app.use("/api/lokasi", rateLimitMiddleware);
+
+// Reverse geocoding: koordinat -> nama kota, provinsi, zona waktu
+app.get("/api/lokasi/reverse", async (req, res) => {
+  const { lat, lon } = req.query;
+
+  // Validasi input
+  const latNum = parseFloat(lat);
+  const lonNum = parseFloat(lon);
+  if (isNaN(latNum) || isNaN(lonNum)) {
+    return res.status(400).json({ error: "lat dan lon harus berupa angka" });
+  }
+  if (latNum < -90 || latNum > 90) {
+    return res.status(400).json({ error: "lat harus antara -90 dan 90" });
+  }
+  if (lonNum < -180 || lonNum > 180) {
+    return res.status(400).json({ error: "lon harus antara -180 dan 180" });
+  }
+
+  const t0 = Date.now();
+  try {
+    const { value, source } = await geocoding.reverseGeocode(latNum, lonNum);
+    // Hapus raw dari respons agar tidak membocorkan data mentah
+    const response = { ...value, raw: undefined };
+    sendJson(res, response, {
+      etag: cache.computeEtag(response),
+      warn: source === "stale" ? "stale" : undefined,
+    });
+    logRequest("GET /api/lokasi/reverse", source, Date.now() - t0);
+  } catch (err) {
+    console.error("GET /api/lokasi/reverse gagal:", err.message);
+    res.status(500).json({ error: "Gagal ambil data lokasi" });
+  }
+});
+
+// Cari kota/kabupaten dari teks
+app.get("/api/lokasi/cari", async (req, res) => {
+  const { q } = req.query;
+
+  // Validasi input
+  if (!q || typeof q !== "string" || q.trim().length < 2) {
+    return res.status(400).json({ error: "q minimal 2 karakter" });
+  }
+
+  const t0 = Date.now();
+  try {
+    const { value, source } = await geocoding.searchCity(q.trim());
+    sendJson(res, value, {
+      etag: cache.computeEtag(value),
+      warn: source === "stale" ? "stale" : undefined,
+    });
+    logRequest(`GET /api/lokasi/cari?q=${encodeURIComponent(q.trim())}`, source, Date.now() - t0);
+  } catch (err) {
+    console.error(`GET /api/lokasi/cari gagal:`, err.message);
+    res.status(500).json({ error: "Gagal cari lokasi" });
+  }
+});
+
+// ============================ JADWAL SHALAT ============================
+app.get("/api/jadwal-shalat", async (req, res) => {
+  const { lat, lon, tanggal, tz } = req.query;
+
+  // Validasi input lat & lon
+  const latNum = parseFloat(lat);
+  const lonNum = parseFloat(lon);
+  if (isNaN(latNum) || isNaN(lonNum)) {
+    return res.status(400).json({ error: "lat dan lon harus berupa angka" });
+  }
+  if (latNum < -90 || latNum > 90) {
+    return res.status(400).json({ error: "lat harus antara -90 dan 90" });
+  }
+  if (lonNum < -180 || lonNum > 180) {
+    return res.status(400).json({ error: "lon harus antara -180 dan 180" });
+  }
+
+  // Zona waktu default Asia/Jakarta jika tidak diisi
+  const timezone = tz || "Asia/Jakarta";
+
+  // Tanggal default = hari ini di zona waktu lokasi (YYYY-MM-DD)
+  let targetDate = tanggal;
+  if (!targetDate || !/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+    try {
+      const formatter = new Intl.DateTimeFormat("en-CA", {
+        timeZone: timezone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      });
+      targetDate = formatter.format(new Date());
+    } catch {
+      targetDate = new Date().toISOString().split("T")[0];
+    }
+  }
+
+  const t0 = Date.now();
+  try {
+    const { value, source } = await jadwal.getJadwalShalat(
+      latNum,
+      lonNum,
+      targetDate,
+      timezone
+    );
+    const etag = cache.computeEtag(value);
+    sendJson(res, value, {
+      etag,
+      notModified: req.headers["if-none-match"] === etag,
+      warn: source === "stale" ? "stale" : undefined,
+    });
+    logRequest("GET /api/jadwal-shalat", source, Date.now() - t0);
+  } catch (err) {
+    console.error("GET /api/jadwal-shalat gagal:", err.message);
+    res.status(500).json({ error: "Gagal ambil jadwal shalat" });
+  }
+});
+// Daftar 30 juz
+app.get("/api/juz", (req, res) => {
+  const juzList = juzData.map((j) => ({
+    id: j.id,
+    awal: `Surat ${j.awal.surat}:Ayat ${j.awal.ayat}`,
+    akhir: `Surat ${j.akhir.surat}:Ayat ${j.akhir.ayat}`,
+  }));
+  res.json({ juz: juzList });
+});
+
+// Ayat dalam juz tertentu
+app.get("/api/juz/:id/ayat", async (req, res) => {
+  const { id } = req.params;
+  const juzId = parseInt(id, 10);
+
+  // Validasi: id harus 1-30
+  if (isNaN(juzId) || juzId < 1 || juzId > 30) {
+    return res.status(400).json({ error: "Juz harus antara 1 dan 30" });
+  }
+
+  const t0 = Date.now();
+  const key = `juz:${juzId}`;
+  const juzInfo = juzData.find((j) => j.id === juzId);
+
+  try {
+    const { value, source } = await cache.fetchCached(
+      key,
+      cache.TTL.juz,
+      async () => {
+        // Ambil ayat dari Quran Foundation berdasarkan rentang juz
+        // Format respons sama dengan /api/surah/:id/ayat
+        const allVerses = [];
+
+        // Helper untuk mengambil ayat dari surat tertentu
+        const fetchVerses = async (chapterId, startVerse = 1, endVerse = null) => {
+          const upstreamPath =
+            `/verses/by_chapter/${encodeURIComponent(chapterId)}` +
+            `?language=id&words=true&word_fields=text_uthmani&fields=text_uthmani&translations=33&per_page=300`;
+
+          const data = await qfFetchJsonUpstream(upstreamPath, "default", `ayat surah ${chapterId}`);
+
+          // Petakan words seperti di /api/surah/:id/ayat
+          if (data.verses) {
+            for (const v of data.verses) {
+              if (Array.isArray(v.words)) {
+                v.words = v.words.map((w) => ({
+                  position: w.position,
+                  text: w.text_uthmani ?? w.text ?? "",
+                  type: w.char_type_name ?? "word",
+                }));
+              }
+            }
+          }
+
+          return data.verses || [];
+        };
+
+        // Jika awal dan akhir di surat yang sama
+        if (juzInfo.awal.surat === juzInfo.akhir.surat) {
+          const verses = await fetchVerses(juzInfo.awal.surat);
+          const filtered = verses.filter(
+            (v) => v.verse_number >= juzInfo.awal.ayat && v.verse_number <= juzInfo.akhir.ayat
+          );
+          allVerses.push(...filtered);
+        } else {
+          // Ambil dari surat pertama (mulai dari ayat awal juz)
+          const firstVerses = await fetchVerses(juzInfo.awal.surat);
+          const firstFiltered = firstVerses.filter((v) => v.verse_number >= juzInfo.awal.ayat);
+          allVerses.push(...firstFiltered);
+
+          // Ambil surat-surat di tengah (seluruh surat)
+          for (let surah = juzInfo.awal.surat + 1; surah < juzInfo.akhir.surat; surah++) {
+            const middleVerses = await fetchVerses(surah);
+            allVerses.push(...middleVerses);
+          }
+
+          // Ambil dari surat terakhir (sampai ayat akhir juz)
+          const lastVerses = await fetchVerses(juzInfo.akhir.surat);
+          const lastFiltered = lastVerses.filter((v) => v.verse_number <= juzInfo.akhir.ayat);
+          allVerses.push(...lastFiltered);
+        }
+
+        return {
+          juz: juzId,
+          verses: allVerses,
+          total: allVerses.length,
+        };
+      },
+      `juz ${juzId}`
+    );
+
+    const etag = cache.computeEtag(value);
+    sendJson(res, value, {
+      etag,
+      notModified: req.headers["if-none-match"] === etag,
+      warn: source === "stale" ? "stale" : undefined,
+    });
+    logRequest(`GET /api/juz/${juzId}/ayat`, source, Date.now() - t0);
+  } catch (err) {
+    console.error(`GET /api/juz/${juzId}/ayat gagal:`, err.message);
+    res.status(500).json({ error: "Gagal ambil ayat juz" });
+  }
+});
+
+// ============================ TOKO ============================
+app.get("/api/toko/kategori", (req, res) => {
+  const t0 = Date.now();
+  try {
+    const kategori = toko.sanitizeKategori(toko.kategoriList());
+    const etag = cache.computeEtag(kategori);
+    sendJson(res, { kategori }, { etag, notModified: req.headers["if-none-match"] === etag });
+    logRequest("GET /api/toko/kategori", "cache", Date.now() - t0);
+  } catch (err) {
+    console.error("GET /api/toko/kategori gagal:", err.message);
+    res.status(500).json({ error: "Gagal ambil data toko" });
+  }
+});
+
+app.get("/api/toko/kategori/:slug/produk", (req, res) => {
+  const { slug } = req.params;
+  const t0 = Date.now();
+  try {
+    const all = toko.produkBySlug(slug);
+    const produk = all.map(toko.sanitizeProduk);
+    if (produk.length === 0) {
+      return res.status(404).json({ error: "Kategori atau produk tidak ditemukan" });
+    }
+    const etag = cache.computeEtag(produk);
+    sendJson(res, { slug, produk }, { etag, notModified: req.headers["if-none-match"] === etag });
+    logRequest(`GET /api/toko/kategori/${slug}/produk`, "cache", Date.now() - t0);
+  } catch (err) {
+    console.error(`GET /api/toko/kategori/${slug}/produk gagal:`, err.message);
+    res.status(500).json({ error: "Gagal ambil produk" });
+  }
+});
+
+app.get("/api/toko/produk/:id", (req, res) => {
+  const { id } = req.params;
+  const t0 = Date.now();
+  try {
+    const produk = toko.sanitizeProduk(toko.produkById(id));
+    if (!produk) {
+      return res.status(404).json({ error: "Produk tidak ditemukan" });
+    }
+    const etag = cache.computeEtag(produk);
+    sendJson(res, { produk }, { etag, notModified: req.headers["if-none-match"] === etag });
+    logRequest(`GET /api/toko/produk/${id}`, "cache", Date.now() - t0);
+  } catch (err) {
+    console.error(`GET /api/toko/produk/${id} gagal:`, err.message);
+    res.status(500).json({ error: "Gagal ambil produk" });
   }
 });
 
