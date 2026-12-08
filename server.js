@@ -245,10 +245,10 @@ app.get("/api/surah/:id", (req, res) =>
 
 // ayat per surat (teks Arab + terjemahan Indonesia + kata per ayat)
 
-// Muat data IndoPak (font Nastaleeq/KFGQPCNastaleeq) dari frontend docs.
+// Muat data IndoPak (font Nastaleeq/KFGQPCNastaleeq) dari data lokal.
 let indoPakData = {};
 try {
-  const pathIndoPak = path.resolve(__dirname, "../quran_frontend/docs/data/indopak.json");
+  const pathIndoPak = path.join(__dirname, "data", "indopak.json");
   indoPakData = require(pathIndoPak);
   console.log("[IndoPak] Data dimuat dari:", pathIndoPak, "| entri:", Object.keys(indoPakData).length);
 } catch (e) {
